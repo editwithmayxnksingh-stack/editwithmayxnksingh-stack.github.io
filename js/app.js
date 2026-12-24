@@ -48,6 +48,22 @@
     (box.dataset.film || box.dataset.films).split(" ").forEach((id) => box.appendChild(tile(id)));
   });
 
+  /* A film nobody has opened for a while has to come from a far server first. So one screen before it is reached, two bytes of it are
+     asked for: that makes the nearest server bring the whole file, and the film starts at once when it is opened. */
+  const brought = new Set();
+  function ahead(path) {
+    if (brought.has(path) || !window.fetch || !/^http/.test(location.protocol)) return;
+    brought.add(path);
+    fetch(path, { headers: { Range: "bytes=0-1" }, cache: "no-store" }).catch(() => {});
+  }
+  const soon = new IntersectionObserver((list) => list.forEach((e) => {
+    if (!e.isIntersecting) return;
+    const id = e.target.dataset.open;
+    soon.unobserve(e.target); ahead("films/" + id + ".mp4");
+    if (!still && !saver) ahead("loops/" + id + ".mp4");
+  }), { rootMargin: "100% 50%" });
+  $$(".film .frame").forEach((f) => soon.observe(f));
+
   const near = new IntersectionObserver((list) => list.forEach((e) => {
     const v = e.target;
     if (!e.isIntersecting) return pause(v);
@@ -111,6 +127,7 @@
     $(".reel-title b").textContent = f.title;
     $(".reel-title span").textContent = f.client;
     $("[data-reel-open]").dataset.open = heroStop.dataset.open = marks[i][0];
+    ahead("films/" + marks[i][0] + ".mp4");
     rimText.textContent = f.title + ", " + f.client;
     $(".now b").textContent = f.title; $(".now span").textContent = f.client;
     if (rim.animate && !still) $("text", rim).animate([{ transform: "rotate(-26deg)", opacity: 0 }, { transform: "rotate(0)", opacity: 1 }], { duration: 620, easing: "cubic-bezier(.16,1,.3,1)" });
@@ -416,6 +433,7 @@
   const cutSize = () => { pps = parseFloat(getComputedStyle(room).getPropertyValue("--pps")) || 100; sc.scrollLeft = (cv.currentTime || 0) * pps; };
   addEventListener("resize", cutSize); cutSize(); note(0);
   btn.classList.add("paused"); btn.setAttribute("aria-label", "Play the breakdown");
+  new IntersectionObserver((l, o) => { if (l[0].isIntersecting) { o.disconnect(); ahead(cv.dataset.src); } }, { rootMargin: "100% 0px" }).observe(room);
   new IntersectionObserver((l) => l.forEach((e) => {
     if (e.isIntersecting && !still && !saver && !touched) run(true); else if (!e.isIntersecting && running) run(false);
   }), { threshold: 0.35 }).observe($(".cut-main"));
@@ -423,6 +441,7 @@
   /* ---------- player ---------- */
   const dlg = $(".player"), pv = $("video", dlg);
   let cur = null, back = null, anim = null, pushed = false, closing = false, keepY = 0;
+  const beside = (d) => order[(order.indexOf(cur) + d + order.length) % order.length];
   const root = document.documentElement, back2 = () => scrollTo({ top: keepY, behavior: "instant" });
   const restore = (m) => { try { history.scrollRestoration = m; } catch (e) { /* old browser */ } };
   function freeze(on) {
@@ -438,6 +457,7 @@
     $(".p-note").textContent = f.note || ""; $(".p-role").textContent = f.role || window.ROLE;
     try { history.replaceState(history.state, "", "#" + id); } catch (e) { /* file:// in some browsers */ }
     play(pv);
+    ahead("films/" + beside(1) + ".mp4"); ahead("films/" + beside(-1) + ".mp4");
   }
   function iris(open, done) {
     if (still) { done && done(); return; }
@@ -494,7 +514,7 @@
     dlg.classList.toggle("by-mouse", !key);
     open(o.dataset.open, o, key ? r.left + r.width / 2 : e.clientX, key ? r.top + r.height / 2 : e.clientY);
   });
-  const step = (d) => { const i = order.indexOf(cur); fill(order[(i + d + order.length) % order.length]); };
+  const step = (d) => fill(beside(d));
   $$("[data-step]", dlg).forEach((b) => b.addEventListener("click", () => step(+b.dataset.step)));
   $(".player-close", dlg).addEventListener("click", shut);
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); shut(); });
