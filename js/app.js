@@ -11,14 +11,32 @@
   const FILMS = window.FILMS;
   const clock = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
   /* while a film is open the page behind it rests: videos asked to play wait here until it closes */
-  const resting = new Set();
+  const resting = new Set(), held = [];
   let quiet = false;
-  const play = (v) => { if (quiet && v !== pv) { resting.add(v); return; } const p = v.play(); if (p) p.catch(() => {}); };
+  /* A video that is still coming down takes the line from the one asked for next. letGo stops it, have asks for it again, at the same moment. */
+  const left = new Map();
+  const letGo = (v) => {
+    if (v.networkState !== 2 || !v.getAttribute("src")) return false;
+    left.set(v, v.currentTime); v.removeAttribute("src"); v.load(); v.classList.remove("on");
+    return true;
+  };
+  const have = (v) => {
+    if (!v.dataset.src || v.getAttribute("src")) return;
+    v.src = v.dataset.src;
+    if (left.get(v)) v.currentTime = left.get(v);
+    left.delete(v);
+  };
+  const play = (v) => { if (quiet && v !== pv) { resting.add(v); return; } have(v); const p = v.play(); if (p) p.catch(() => {}); };
   const pause = (v) => { resting.delete(v); v.pause(); };
   function hush(on) {
     quiet = on;
     document.documentElement.classList.toggle("film-open", on);
-    if (on) return $$("video").forEach((v) => { if (v !== pv && !v.paused) { v.pause(); resting.add(v); } });
+    if (on) return $$("video").forEach((v) => {
+      if (v === pv) return;
+      if (!v.paused) { v.pause(); resting.add(v); }
+      if (letGo(v)) held.push(v);
+    });
+    held.splice(0).forEach(have);
     const l = [...resting]; resting.clear(); l.forEach(play);
   }
 
@@ -64,13 +82,14 @@
   }), { rootMargin: "100% 50%" });
   $$(".film .frame").forEach((f) => soon.observe(f));
 
+  /* a preview starts when the visitor stays with it for a moment, not when it only flies past */
+  const wait = new Map();
   const near = new IntersectionObserver((list) => list.forEach((e) => {
     const v = e.target;
-    if (!e.isIntersecting) return pause(v);
-    if (!v.src) { v.src = v.dataset.src; v.addEventListener("playing", () => v.classList.add("on"), { once: true }); }
-    play(v);
+    clearTimeout(wait.get(v));
+    if (e.isIntersecting) wait.set(v, setTimeout(play, 200, v)); else { pause(v); letGo(v); }
   }), { rootMargin: "12% 6%", threshold: 0.01 });
-  if (!still && !saver) $$(".film video").forEach((v) => near.observe(v));
+  if (!still && !saver) $$(".film video").forEach((v) => { v.addEventListener("playing", () => v.classList.add("on")); near.observe(v); });
 
   /* ---------- the circle: a video that lives in a full stop and opens to the whole screen ---------- */
   function Iris(box, video, stop) {
@@ -105,7 +124,7 @@
   const rim = $(".rim"), rimText = $("textPath", rim), ui = $(".reel-ui");
   let grown = 0, now = -1, heroP = 0;
   heroVid.poster = "reel/reel-" + reelKind + ".webp";
-  heroVid.src = "reel/reel-" + reelKind + ".mp4";
+  heroVid.src = heroVid.dataset.src = "reel/reel-" + reelKind + ".mp4";
 
   const line = $(".reel-line");
   marks.forEach((m) => {
@@ -229,7 +248,7 @@
   /* outro */
   const outro = $(".outro"), outStick = $(".outro-stick"), outVid = $(".iris", outro);
   const outIris = Iris(outStick, outVid, $(".stop", outro));
-  outVid.poster = heroVid.poster;
+  outVid.poster = heroVid.poster; outVid.dataset.src = heroVid.dataset.src;
 
   /* wipe */
   const wipe = $(".wipe"), w1 = $(".w1"), w2 = $(".w2"), card = $(".wipe-card");
@@ -275,7 +294,7 @@
         card.style.setProperty("--c", at(0.32, 0.8).toFixed(1) + "px");
       }
       if (seen(outro)) {
-        if (!outVid.src) outVid.src = heroVid.src;
+        have(outVid);
         outIris.draw(1, 1 - smooth(clamp((progress(outro) - 0.08) / 0.8, 0, 1)));
       }
     }
@@ -291,7 +310,7 @@
   /* only play what is on screen */
   const screen = new IntersectionObserver((l) => l.forEach((e) => {
     const v = $("video", e.target);
-    if (e.isIntersecting && !still) { if (!v.src && e.target === outStick) v.src = heroVid.src; if (e.target !== heroStick || grown) play(v); } else pause(v);
+    if (e.isIntersecting && !still) { if (e.target !== heroStick || grown) play(v); } else pause(v);
   }));
   screen.observe(heroStick); screen.observe(outStick);
 
@@ -402,7 +421,8 @@
     if (cv.readyState && !cv.seeking) { cv.currentTime = want; want = null; }
   }
   cv.addEventListener("seeked", () => { if (want !== null) { cv.currentTime = want; want = null; } });
-  const wake = () => { if (!cv.src) { cv.src = cv.dataset.src; cv.preload = "auto"; } };
+  const wake = () => { cv.preload = "auto"; have(cv); };
+  cv.addEventListener("loadedmetadata", () => { if (want !== null) { cv.currentTime = want; want = null; } });
   function run(on) {
     running = on;
     btn.classList.toggle("paused", !on);
@@ -430,12 +450,16 @@
   });
   sc.addEventListener("pointercancel", () => { drag = null; sc.classList.remove("drag"); });
   btn.addEventListener("click", () => { touched = true; run(!running); });
-  const cutSize = () => { pps = parseFloat(getComputedStyle(room).getPropertyValue("--pps")) || 100; sc.scrollLeft = (cv.currentTime || 0) * pps; };
+  const cutSize = () => { pps = parseFloat(getComputedStyle(room).getPropertyValue("--pps")) || 100; sc.scrollLeft = (cv.currentTime || left.get(cv) || 0) * pps; };
   addEventListener("resize", cutSize); cutSize(); note(0);
   btn.classList.add("paused"); btn.setAttribute("aria-label", "Play the breakdown");
   new IntersectionObserver((l, o) => { if (l[0].isIntersecting) { o.disconnect(); ahead(cv.dataset.src); } }, { rootMargin: "100% 0px" }).observe(room);
+  let stay = 0;
   new IntersectionObserver((l) => l.forEach((e) => {
-    if (e.isIntersecting && !still && !saver && !touched) run(true); else if (!e.isIntersecting && running) run(false);
+    clearTimeout(stay);
+    if (!e.isIntersecting) { if (running) run(false); letGo(cv); }
+    else if (touched) wake();
+    else if (!still && !saver) stay = setTimeout(() => { if (!quiet && !touched) run(true); }, 400);
   }), { threshold: 0.35 }).observe($(".cut-main"));
 
   /* ---------- player ---------- */
